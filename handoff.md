@@ -2590,3 +2590,7 @@ External technical references: [Bare official documentation](https://docs.pears.
 **Browser-first. Runtime-agnostic. Application-driven. Evidence-gated.**
 
 **Start with zero user-managed infrastructure. Add capable peers only when needed.**
+
+## Proposed extension · Portable Linux execution
+
+The [portable Linux specification](docs/specs/portable-linux-runtime.md) records the proposed optional Unkernel integration and acceptance gates. [ADR-014](docs/decisions/ADR-014-optional-portable-linux-runtime.md) remains proposed pending evidence. The existing browser MVP scope is independent of this extension.

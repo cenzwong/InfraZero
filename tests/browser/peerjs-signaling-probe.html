@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>PeerJS signaling-only probe</title>
+<script src="/node_modules/peerjs/dist/peerjs.min.js"></script>
+<pre id="result">Loading</pre>
+<script type="module">
+import * as iz from '/infra/index.js';
+const report={result:'WAITING',browser:navigator.userAgent,events:[],errors:[]};
+const out=document.querySelector('#result'), update=()=>out.textContent=JSON.stringify(report,null,2);
+const peer=new Peer({config:{iceServers:[]},debug:0});
+const probe={peer,report,iz};
+window.probe=probe;
+const waitIce=pc=>new Promise((resolve,reject)=>{if(pc.iceGatheringState==='complete')return resolve();const timer=setTimeout(()=>reject(new Error('ICE timeout')),10000);pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();} });});
+function attach(connection){probe.signal=connection;connection.on('open',()=>{report.events.push('signaling-open');report.result='SIGNALING';update();});connection.on('close',()=>{report.events.push('signaling-close');update();});connection.on('error',e=>{report.errors.push(e.type??e.message);update();});connection.on('data',async data=>{try{const msg=JSON.parse(new TextDecoder().decode(data));report.events.push(`signal-${msg.type}`);if(msg.type==='offer'){await probe.pc.setRemoteDescription(msg);await probe.pc.setLocalDescription(await probe.pc.createAnswer());await waitIce(probe.pc);connection.send(new TextEncoder().encode(JSON.stringify(probe.pc.localDescription)));}else if(msg.type==='answer'){await probe.pc.setRemoteDescription(msg);}update();}catch(e){report.errors.push(`signal:${e.message}`);update();}});}
+peer.on('open',id=>{report.id=id;report.events.push('server-open');update();});
+peer.on('connection',attach);
+peer.on('error',e=>{report.errors.push(e.type??e.message);report.result='FAIL';update();});
+probe.connect=id=>attach(peer.connect(id,{reliable:true,serialization:'raw'}));
+probe.prepare=()=>{probe.pc=new RTCPeerConnection({iceServers:[]});probe.facade=iz.createWebRTCPeer(probe.pc);probe.facade.onConnection(c=>{probe.bound=c;report.events.push('infra-incoming');update();});};
+probe.offer=async()=>{probe.bound=probe.facade.createConnection('infra-owned');await probe.pc.setLocalDescription(await probe.pc.createOffer());await waitIce(probe.pc);probe.signal.send(new TextEncoder().encode(JSON.stringify(probe.pc.localDescription)));report.events.push('offer-sent');update();};
+update();
+</script>

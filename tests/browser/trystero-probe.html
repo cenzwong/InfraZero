@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Trystero isolated probe</title>
+<script type="importmap">{"imports":{"trystero":"/node_modules/trystero/dist/index.mjs","@trystero-p2p/nostr":"/node_modules/.pnpm/@trystero-p2p+nostr@0.27.0/node_modules/@trystero-p2p/nostr/dist/index.mjs","@trystero-p2p/core":"/node_modules/.pnpm/@trystero-p2p+core@0.27.0/node_modules/@trystero-p2p/core/dist/index.mjs","@noble/secp256k1":"/node_modules/.pnpm/@noble+secp256k1@3.2.0/node_modules/@noble/secp256k1/index.js"}}</script>
+<pre id="result">Loading</pre>
+<script type="module">
+import { joinRoom } from "trystero";
+const out = document.querySelector('#result');
+const params = new URLSearchParams(location.search);
+const report = { result: 'WAITING', browser: navigator.userAgent, events: [], relayErrors: [], direct: null, remoteBytes: null };
+const update = () => out.textContent = JSON.stringify(report, null, 2);
+window.probe = { report };
+try {
+  const room = joinRoom({ appId: 'infrazero-isolated-eval', identity: 'none', rtcConfig: { iceServers: [] } }, params.get('room'));
+  window.probe.room = room;
+  room.onError(e => { report.relayErrors.push(e.code ?? 'unknown'); update(); });
+  const action = room.makeAction('infra-eval');
+  action.onMessage((data) => { report.remoteBytes = Array.from(data); report.result = 'CONNECTED'; update(); });
+  room.onPeerJoin(async ({peerId}) => {
+    const peer = room.getPeers()[peerId];
+    report.direct = Boolean(peer?.direct && peer?.connection instanceof RTCPeerConnection);
+    report.events.push('peer-joined'); update();
+    try { await action.send(new Uint8Array([4,5,6,7]), { target: peerId }); } catch (e) { report.events.push(`send-error:${e.kind ?? e.name}`); update(); }
+  }, {replay:true});
+  room.onPeerLeave(() => { report.events.push('peer-left'); update(); });
+  await room.ready;
+  report.events.push('room-ready'); update();
+} catch(e) { report.result = 'FAIL'; report.events.push(`${e.name}: ${e.message}`); update(); }
+</script>

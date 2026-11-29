@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>Bounded PeerJS-signaled transport contract</title>
+<script src="/node_modules/peerjs/dist/peerjs.min.js"></script>
+<pre id="result">Running bounded signaling transport contract…</pre>
+<script type="module">
+import {createPeerJSSignalingChannel,establishSignaledWebRTC} from '/infra/index.js';
+import {runTransportContract} from '/tests/transport-contract.js';
+const output=document.querySelector('#result');
+const peers=[],handles=[],channels=[];
+const timeout=(p,label)=>Promise.race([p,new Promise((_,reject)=>setTimeout(()=>reject(new Error(`${label} timed out`)),20000))]);
+const event=(target,name)=>timeout(new Promise((resolve,reject)=>{target.once(name,resolve);target.once('error',reject);}),name);
+try {
+  const leftPeer=new Peer({config:{iceServers:[]}}),rightPeer=new Peer({config:{iceServers:[]}});peers.push(leftPeer,rightPeer);
+  const [,rightId]=await Promise.all([event(leftPeer,'open'),event(rightPeer,'open')]);
+  const incoming=event(rightPeer,'connection');
+  const leftSignal=leftPeer.connect(rightId,{reliable:true,serialization:'raw'}),rightSignal=await incoming;
+  await Promise.all([event(leftSignal,'open'),event(rightSignal,'open')]);
+  const leftChannel=createPeerJSSignalingChannel(leftSignal),rightChannel=createPeerJSSignalingChannel(rightSignal);channels.push(leftChannel,rightChannel);
+  const attemptId=crypto.randomUUID().replaceAll('-','');
+  const responder=establishSignaledWebRTC({signaling:rightChannel,peerId:rightSignal.peer,attemptId,role:'responder',ice:{iceServers:[]},maxMessageBytes:3});
+  const initiator=establishSignaledWebRTC({signaling:leftChannel,peerId:leftSignal.peer,attemptId,role:'initiator',ice:{iceServers:[]},maxMessageBytes:3});
+  const [left,right]=await Promise.all([initiator,responder]);handles.push(left,right);
+  const evidence=await runTransportContract('bounded-peerjs-signaled',async()=>[left.connection,right.connection]);
+  output.textContent=JSON.stringify({result:'PASS',browser:navigator.userAgent,signaling:'PeerJS public PeerServer and direct data connection',iceServers:[],evidence},null,2);
+} catch(e){output.textContent=JSON.stringify({result:'FAIL',error:e instanceof Error?e.stack:String(e)},null,2);}
+finally {await Promise.all(handles.map(h=>h.close()));for(const channel of channels)channel.close();for(const peer of peers)peer.destroy();}
+</script>

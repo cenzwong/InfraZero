@@ -1,0 +1,10 @@
+{
+  "name": "infrazero-bare-spike",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bare-crypto": "1.15.4",
+    "bare-encoding": "1.0.3",
+    "bare-runtime": "1.36.0"
+  }
+}

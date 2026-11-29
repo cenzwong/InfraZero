@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero Remote Calculator</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 58rem; padding: 0 1rem; }
+      label, textarea { display: block; width: 100%; }
+      textarea { box-sizing: border-box; min-height: 7rem; margin: .5rem 0 1rem; font: 13px/1.4 ui-monospace, monospace; }
+      button, input { margin: .25rem .5rem .75rem 0; padding: .5rem .75rem; }
+      input { min-width: 8rem; }
+      #status { font-weight: 650; }
+      #log { min-height: 8rem; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f4f6; padding: 1rem; }
+      .notice { border-left: .25rem solid #b45309; padding: .5rem 1rem; background: #fffbeb; }
+      fieldset { margin: 1rem 0; }
+    </style>
+  </head>
+  <body>
+    <h1>InfraZero Remote Calculator</h1>
+    <p id="role"></p>
+    <p class="notice">This example uses manually exchanged SDP and no signaling service. The invitation authenticates the peer and grants only the calculator capabilities. The demo is intended for local evaluation, not sensitive data.</p>
+
+    <section>
+      <h2>1. Pair the two browser contexts</h2>
+      <button id="create-invitation" type="button">Create invitation (owner)</button>
+      <label for="invitation">Owner: share this invitation with the guest. Guest: paste the owner's invitation here.</label>
+      <textarea id="invitation" spellcheck="false" autocomplete="off"></textarea>
+      <button id="join-invitation" type="button">Join invitation (guest)</button>
+      <p>Status: <span id="status">select ?role=owner or ?role=guest</span></p>
+      <p id="identity"></p>
+    </section>
+
+    <section>
+      <h2>2. Establish the direct WebRTC connection</h2>
+      <button id="prepare-offer" type="button" disabled>Prepare offer</button>
+      <label for="remote-sdp">Paste the other context’s offer or answer here</label>
+      <textarea id="remote-sdp" spellcheck="false" autocomplete="off"></textarea>
+      <button id="apply-remote" type="button" disabled>Apply remote description</button>
+      <label for="local-sdp">Copy this description to the other context</label>
+      <textarea id="local-sdp" readonly spellcheck="false"></textarea>
+      <p id="connection-time">Time to first connection: not measured</p>
+    </section>
+
+    <section>
+      <h2>3. Invoke the registered calculator</h2>
+      <fieldset id="calculator" disabled>
+        <label>First number <input id="left" type="number" value="20" /></label>
+        <label>Second number <input id="right" type="number" value="22" /></label>
+        <button id="calculate" type="button">Add remotely</button>
+        <button id="try-unauthorized" type="button">Send unauthorized method request</button>
+        <button id="send-malformed" type="button">Send malformed frame (closes peer)</button>
+      </fieldset>
+      <p id="rpc-result"></p>
+      <p id="event-result"></p>
+      <p>Owner method executions: <output id="execution-count">0</output></p>
+      <p>Owner protected method executions: <output id="protected-count">0</output></p>
+      <h3>Event and error log</h3>
+      <pre id="log" aria-live="polite"></pre>
+      <button id="close" type="button" disabled>Close peer</button>
+    </section>
+
+    <script type="module" src="./remote-calculator.js"></script>
+  </body>
+</html>

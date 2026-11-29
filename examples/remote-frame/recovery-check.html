@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero frame recovery check</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 48rem; padding: 0 1rem; }
+      button { margin: 0.25rem; padding: 0.5rem 0.75rem; }
+      pre { background: #f1f3f5; padding: 1rem; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <h1>Photo-frame recovery check</h1>
+    <p>This local harness exercises browser IndexedDB reload and missing-base recovery with consumer-owned logic.</p>
+    <p id="state">Loading stored frame state…</p>
+    <button id="add-revision" type="button">Commit next revision</button>
+    <button id="missing-base" type="button">Check missing-base fallback</button>
+    <button id="reload" type="button">Reload page</button>
+    <pre id="result" aria-live="polite"></pre>
+    <script type="module" src="./recovery-check.js"></script>
+  </body>
+</html>

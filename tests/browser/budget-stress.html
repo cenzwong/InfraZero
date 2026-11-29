@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>InfraZero local budget lifecycle stress</title></head>
+  <body>
+    <h1>InfraZero local budget lifecycle stress</h1>
+    <pre id="result">Running budget lifecycle stress…</pre>
+    <script type="module">
+      import {
+        acceptPairingInvitation, authenticateInvitationOwner, createInProcessTransportPair,
+        createPairingInvitation, createPeerIdentity, createResourceBudgetContext, createWebRTCPeer,
+      } from "/dist/index.js";
+      const output = document.querySelector("#result");
+      const limit = (promise, label) => Promise.race([
+        promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), 15000)),
+      ]);
+      const waitFor = (target, eventName, predicate) => limit(new Promise((resolve) => {
+        if (predicate()) return resolve();
+        const handler = () => {
+          if (predicate()) { target.removeEventListener(eventName, handler); resolve(); }
+        };
+        target.addEventListener(eventName, handler);
+      }), eventName);
+      const waitConnection = (connection) => connection.state === "connected" ? Promise.resolve() : limit(new Promise((resolve, reject) => {
+        const unsubscribe = connection.onStateChange((change) => {
+          if (change.state === "connected") { unsubscribe(); resolve(); }
+          if (change.state === "failed" || change.state === "disconnected") { unsubscribe(); reject(new Error("connection failed")); }
+        });
+      }), "data channel");
+      const settings = { maxActiveConnections: 1, maxUnauthenticatedConnections: 1, maxConnectionsPerIdentity: 1, maxTrackedIdentities: 4 };
+      const ownerBudget = createResourceBudgetContext(settings);
+      const guestBudget = createResourceBudgetContext(settings);
+      try {
+        const owner = await createPeerIdentity();
+        const guests = await Promise.all([createPeerIdentity(), createPeerIdentity(), createPeerIdentity()]);
+        const iterations = 12;
+        for (let i = 0; i < iterations; i += 1) {
+          const guest = guests[i % guests.length];
+          const left = new RTCPeerConnection({ iceServers: [] });
+          const right = new RTCPeerConnection({ iceServers: [] });
+          const leftFacade = createWebRTCPeer(left, { resourceBudget: ownerBudget });
+          const rightFacade = createWebRTCPeer(right, { resourceBudget: guestBudget });
+          try {
+            const leftConnection = leftFacade.createConnection(`stress-${i}`);
+            const incoming = limit(new Promise((resolve) => rightFacade.onConnection(resolve)), "incoming channel");
+            await left.setLocalDescription(await left.createOffer());
+            await waitFor(left, "icegatheringstatechange", () => left.iceGatheringState === "complete");
+            await right.setRemoteDescription(left.localDescription);
+            await right.setLocalDescription(await right.createAnswer());
+            await waitFor(right, "icegatheringstatechange", () => right.iceGatheringState === "complete");
+            await left.setRemoteDescription(right.localDescription);
+            const rightConnection = await incoming;
+            await Promise.all([waitConnection(leftConnection), waitConnection(rightConnection)]);
+            const invitation = await createPairingInvitation(owner, {
+              expectedPeerFingerprint: guest.fingerprint, capabilities: ["stress.read"], expiresAt: Date.now() + 60000,
+            });
+            const [leftSession, rightSession] = await limit(Promise.all([
+              authenticateInvitationOwner(leftConnection, owner, invitation, { resourceBudget: ownerBudget }),
+              acceptPairingInvitation(rightConnection, guest, invitation.token, { resourceBudget: guestBudget }),
+            ]), "pairing");
+            if (!leftSession.isAuthorized("stress.read") || !rightSession.isAuthorized("stress.read")) throw new Error("pairing scope failed");
+            await Promise.all([leftSession.close(), rightSession.close()]);
+          } finally {
+            await Promise.all([leftFacade.close(), rightFacade.close()]);
+            left.close(); right.close();
+          }
+          // A one-slot context must accept another connection immediately after each cycle.
+          for (const context of [ownerBudget, guestBudget]) {
+            const [probe] = createInProcessTransportPair();
+            context.reserveConnection(probe);
+            await probe.disconnect();
+          }
+        }
+        output.textContent = JSON.stringify({ result: "PASS", browser: navigator.userAgent, iterations, guestIdentities: guests.length, iceServers: [], signaling: "local SDP", budgetContexts: 2, connectionLimit: 1 }, null, 2);
+      } catch (error) {
+        output.textContent = JSON.stringify({ result: "FAIL", error: error instanceof Error ? error.stack : String(error) }, null, 2);
+        throw error;
+      } finally { ownerBudget.close(); guestBudget.close(); }
+    </script>
+  </body>
+</html>

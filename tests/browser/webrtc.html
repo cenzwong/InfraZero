@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero local WebRTC contract check</title>
+  </head>
+  <body>
+    <h1>InfraZero local WebRTC contract check</h1>
+    <pre id="result">Running shared transport contract…</pre>
+    <script type="module">
+      import { createWebRTCTransportConnection } from "/dist/index.js";
+      import { runTransportContract } from "/tests/transport-contract.js";
+
+      const output = document.querySelector("#result");
+      const timeout = (promise, label) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), 10000)),
+      ]);
+      const waitFor = (target, eventName, predicate = () => true) => timeout(new Promise((resolve) => {
+        if (predicate()) return resolve();
+        const handler = () => {
+          if (!predicate()) return;
+          target.removeEventListener(eventName, handler);
+          resolve();
+        };
+        target.addEventListener(eventName, handler);
+      }), eventName);
+      const waitForIce = (peer) => waitFor(
+        peer,
+        "icegatheringstatechange",
+        () => peer.iceGatheringState === "complete",
+      );
+      const peers = [];
+
+      async function createLocalPeerPair() {
+        const leftPeer = new RTCPeerConnection({ iceServers: [] });
+        const rightPeer = new RTCPeerConnection({ iceServers: [] });
+        peers.push(leftPeer, rightPeer);
+        const leftChannel = leftPeer.createDataChannel("infrazero-contract", { ordered: true });
+        const rightChannelReady = new Promise((resolve) => {
+          rightPeer.addEventListener("datachannel", (event) => resolve(event.channel), { once: true });
+        });
+
+        await leftPeer.setLocalDescription(await leftPeer.createOffer());
+        await waitForIce(leftPeer);
+        await rightPeer.setRemoteDescription(leftPeer.localDescription);
+        await rightPeer.setLocalDescription(await rightPeer.createAnswer());
+        await waitForIce(rightPeer);
+        await leftPeer.setRemoteDescription(rightPeer.localDescription);
+        const rightChannel = await rightChannelReady;
+        await Promise.all([
+          waitFor(leftChannel, "open", () => leftChannel.readyState === "open"),
+          waitFor(rightChannel, "open", () => rightChannel.readyState === "open"),
+        ]);
+
+        return [
+          createWebRTCTransportConnection(leftChannel, {
+            peerId: "local-right",
+            maxMessageBytes: 3,
+          }),
+          createWebRTCTransportConnection(rightChannel, {
+            peerId: "local-left",
+            maxMessageBytes: 3,
+          }),
+        ];
+      }
+
+      try {
+        const cases = await runTransportContract("browser-webrtc", createLocalPeerPair);
+        for (const peer of peers) peer.close();
+        output.textContent = JSON.stringify({
+          result: "PASS",
+          browser: navigator.userAgent,
+          iceServers: [],
+          signaling: "local SDP exchange in this page; no external service",
+          cases,
+        }, null, 2);
+      } catch (error) {
+        for (const peer of peers) peer.close();
+        output.textContent = JSON.stringify({
+          result: "FAIL",
+          error: error instanceof Error ? error.stack ?? error.message : String(error),
+        }, null, 2);
+        throw error;
+      }
+    </script>
+  </body>
+</html>
