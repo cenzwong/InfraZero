@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero Hello Peer</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; }
+      label, textarea { display: block; width: 100%; }
+      textarea { box-sizing: border-box; min-height: 10rem; margin: .5rem 0 1rem; font: 13px/1.4 ui-monospace, monospace; }
+      button { margin: .25rem .5rem .75rem 0; padding: .5rem .75rem; }
+      #status { font-weight: 650; }
+      #log { min-height: 10rem; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f4f6; padding: 1rem; }
+      .notice { border-left: .25rem solid #b45309; padding: .5rem 1rem; background: #fffbeb; }
+    </style>
+  </head>
+  <body>
+    <h1>InfraZero Hello Peer</h1>
+    <p id="role"></p>
+    <p class="notice">This sample uses manual SDP copy/paste and no signaling service. It has no authentication. Exchange non-sensitive sample data only.</p>
+
+    <section>
+      <h2>1. Exchange connection descriptions</h2>
+      <button id="prepare-offer" type="button">Prepare offer</button>
+      <label for="remote-sdp">Paste the other context’s offer or answer here</label>
+      <textarea id="remote-sdp" spellcheck="false" autocomplete="off"></textarea>
+      <button id="apply-remote" type="button">Apply remote description</button>
+      <label for="local-sdp">Copy this description to the other context</label>
+      <textarea id="local-sdp" readonly spellcheck="false"></textarea>
+    </section>
+
+    <section>
+      <h2>2. Exchange bounded sample messages</h2>
+      <p>Status: <span id="status">starting</span></p>
+      <label for="text-message">Text sample</label>
+      <textarea id="text-message">Hello from this browser</textarea>
+      <button id="send-text" type="button" disabled>Send text</button>
+      <button id="send-binary" type="button" disabled>Send binary [0, 1, 127, 255]</button>
+      <button id="close" type="button" disabled>Close peer</button>
+      <h3>Received messages</h3>
+      <pre id="log" aria-live="polite"></pre>
+    </section>
+
+    <script type="module" src="./hello-peer.js"></script>
+  </body>
+</html>

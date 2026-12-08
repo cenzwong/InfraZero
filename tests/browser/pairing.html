@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero browser identity and pairing verification</title>
+  </head>
+  <body>
+    <h1>InfraZero browser identity and pairing verification</h1>
+    <pre id="result">Running browser security regressions…</pre>
+    <script type="module">
+      import {
+        acceptPairingInvitation,
+        authenticateInvitationOwner,
+        createPeerIdentity,
+        createPairingInvitation,
+        createResourceBudgetContext,
+        createBinaryTransferPeer,
+        createWebRTCPeer,
+        createRpcPeer,
+        RpcError,
+        decodeEnvelope,
+        encodeEnvelope,
+        openIndexedDBPeerIdentityStore,
+      } from "/dist/index.js";
+
+      const output = document.querySelector("#result");
+      const timeout = (promise, label, duration = 10000) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), duration)),
+      ]);
+      const waitForCondition = async (predicate, label) => {
+        const started = Date.now();
+        while (!predicate()) {
+          if (Date.now() - started > 3000) throw new Error(`${label} timed out`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      };
+      const waitFor = (target, eventName, predicate = () => true) => timeout(new Promise((resolve) => {
+        if (predicate()) return resolve();
+        const handler = () => {
+          if (!predicate()) return;
+          target.removeEventListener(eventName, handler);
+          resolve();
+        };
+        target.addEventListener(eventName, handler);
+      }), eventName);
+      const waitForIce = (peer) => waitFor(peer, "icegatheringstatechange", () => peer.iceGatheringState === "complete");
+      const waitForConnection = (connection) => {
+        if (connection.state === "connected") return Promise.resolve();
+        return timeout(new Promise((resolve, reject) => {
+          let remove = () => {};
+          remove = connection.onStateChange((change) => {
+            if (change.state === "connected") { remove(); resolve(); }
+            if (change.state === "disconnected" || change.state === "failed") {
+              remove(); reject(new Error("data channel did not connect"));
+            }
+          });
+        }), "data channel connection");
+      };
+      const peers = [];
+      const facades = [];
+      const budgets = [];
+      const connectionBudgets = new WeakMap();
+
+      function authenticateOwner(connection, owner, invitation, options = {}) {
+        return authenticateInvitationOwner(connection, owner, invitation, {
+          ...options,
+          resourceBudget: connectionBudgets.get(connection),
+        });
+      }
+      function acceptGuest(connection, guest, token, options = {}) {
+        return acceptPairingInvitation(connection, guest, token, {
+          ...options,
+          resourceBudget: connectionBudgets.get(connection),
+        });
+      }
+      function budgetedRpcPeer(connection, session, options = {}) {
+        return createRpcPeer(connection, session, {
+          ...options,
+          resourceBudget: connectionBudgets.get(connection),
+        });
+      }
+
+      function requireRejectedPairing(results, label) {
+        if (results.some(({ status }) => status !== "rejected")) {
+          throw new Error(`${label} unexpectedly produced an authenticated session`);
+        }
+      }
+
+      async function runRejectedPairing(owner, guest, invitation, mode) {
+        const { ownerConnection, guestConnection } = await makePair();
+        if (["altered-proof", "altered-capability-proof", "altered-fingerprint"].includes(mode)) {
+          const send = guestConnection.send.bind(guestConnection);
+          let altered = false;
+          guestConnection.send = async (bytes) => {
+            const envelope = decodeEnvelope(bytes);
+            if (altered || envelope.type !== "authenticate" || typeof envelope.payload !== "object" ||
+              envelope.payload === null || envelope.payload instanceof Uint8Array) {
+              return send(bytes);
+            }
+            const payload = envelope.payload;
+            if (mode === "altered-fingerprint" && envelope.phase === "challenge" && payload.kind === "guest-hello") {
+              altered = true;
+              return send(encodeEnvelope({ ...envelope, payload: { ...payload, guestRemoteCertificate: `${"00:".repeat(31)}00` } }));
+            }
+            if (envelope.phase !== "proof" || payload.kind !== "guest-proof") return send(bytes);
+            altered = true;
+            const changedPayload = { ...payload };
+            if (mode === "altered-capability-proof") {
+              const proof = payload.capabilityProof.slice();
+              proof[0] ^= 1;
+              changedPayload.capabilityProof = proof;
+            } else {
+              const signature = payload.signature.slice();
+              signature[0] ^= 1;
+              changedPayload.signature = signature;
+            }
+            return send(encodeEnvelope({
+              ...envelope,
+              payload: changedPayload,
+            }));
+          };
+        }
+        const ownerAttempt = authenticateOwner(ownerConnection, owner, invitation, { timeoutMs: 1500 });
+        if (mode === "out-of-order") {
+          await guestConnection.send(encodeEnvelope({
+            version: 1,
+            type: "authenticate",
+            id: "unexpected-proof",
+            phase: "proof",
+            payload: { kind: "guest-proof", signature: new Uint8Array(64), capabilityProof: new Uint8Array(32) },
+          }));
+          const guestAttempt = acceptGuest(guestConnection, guest, invitation.token, { timeoutMs: 1500 });
+          const results = await Promise.allSettled([ownerAttempt, guestAttempt]);
+          requireRejectedPairing(results, mode);
+          return;
+        }
+        const guestAttempt = acceptGuest(guestConnection, guest, invitation.token, { timeoutMs: 1500 });
+        const results = await Promise.allSettled([ownerAttempt, guestAttempt]);
+        requireRejectedPairing(results, mode);
+      }
+
+      async function runMalformedInvitation(owner, guest, invitation) {
+        const { ownerConnection, guestConnection } = await makePair();
+        const ownerAttempt = authenticateOwner(ownerConnection, owner, invitation, { timeoutMs: 1500 });
+        const token = invitation.token;
+        const alteredToken = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+        const guestAttempt = acceptGuest(guestConnection, guest, alteredToken, { timeoutMs: 1500 });
+        const results = await Promise.allSettled([ownerAttempt, guestAttempt]);
+        requireRejectedPairing(results, "malformed-invitation");
+      }
+
+      async function runBindingFailure(owner, guest, invitation, mode) {
+        const { ownerConnection, guestConnection } = await makePair();
+        const ownerPeerConnection = peers[peers.length - 2];
+        if (mode === "missing-local-sdp-fingerprint") {
+          const description = ownerPeerConnection.localDescription;
+          if (!description?.sdp) throw new Error("test peer has no local SDP");
+          Object.defineProperty(ownerPeerConnection, "localDescription", {
+            configurable: true,
+            value: { ...description, sdp: description.sdp.replace(/^a=fingerprint:sha-256[^\r\n]*\r?\n/gim, "") },
+          });
+        } else if (mode === "ambiguous-local-sdp-fingerprint") {
+          const description = ownerPeerConnection.localDescription;
+          if (!description?.sdp) throw new Error("test peer has no local SDP");
+          Object.defineProperty(ownerPeerConnection, "localDescription", {
+            configurable: true,
+            value: { ...description, sdp: `${description.sdp}a=fingerprint:sha-256 ${"AA:".repeat(31)}AA\r\n` },
+          });
+        } else if (mode === "remote-sdp-certificate-mismatch") {
+          const description = ownerPeerConnection.remoteDescription;
+          if (!description?.sdp) throw new Error("test peer has no remote SDP");
+          Object.defineProperty(ownerPeerConnection, "remoteDescription", {
+            configurable: true,
+            value: { ...description, sdp: description.sdp.replace(/^a=fingerprint:sha-256[^\r\n]*$/im, `a=fingerprint:sha-256 ${"AA:".repeat(31)}AA`) },
+          });
+        } else if (mode === "missing-certificates") {
+          const dtlsTransport = ownerPeerConnection.sctp?.transport;
+          if (!dtlsTransport) throw new Error("test peer has no SCTP DTLS transport");
+          Object.defineProperty(dtlsTransport, "getRemoteCertificates", {
+            configurable: true,
+            value: () => [],
+          });
+        } else if (mode === "missing-dtls") {
+          Object.defineProperty(ownerPeerConnection, "sctp", {
+            configurable: true,
+            value: null,
+          });
+        } else if (mode === "closed-dtls") {
+          Object.defineProperty(ownerPeerConnection, "sctp", {
+            configurable: true,
+            value: { transport: { state: "closed" } },
+          });
+        }
+        const ownerAttempt = authenticateOwner(ownerConnection, owner, invitation, { timeoutMs: 1500 });
+        const guestAttempt = acceptGuest(guestConnection, guest, invitation.token, { timeoutMs: 1500 });
+        requireRejectedPairing(await Promise.allSettled([ownerAttempt, guestAttempt]), mode);
+      }
+
+      async function runDisconnectedHandshake(owner, invitation) {
+        const { ownerConnection, guestConnection } = await makePair();
+        const ownerAttempt = authenticateOwner(ownerConnection, owner, invitation, { timeoutMs: 1500 });
+        await guestConnection.disconnect("intentional pairing disconnect regression");
+        requireRejectedPairing(await Promise.allSettled([ownerAttempt]), "disconnected-handshake");
+      }
+
+      async function runRevokedPendingHandshake(owner, invitation) {
+        const { ownerConnection } = await makePair();
+        const ownerAttempt = authenticateOwner(ownerConnection, owner, invitation, { timeoutMs: 1500 });
+        invitation.revoke();
+        requireRejectedPairing(await Promise.allSettled([ownerAttempt]), "revoked-pending-handshake");
+      }
+
+      async function runExpiredSession(owner, guest) {
+        const { ownerConnection, guestConnection } = await makePair();
+        const invitation = await createPairingInvitation(owner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 2000,
+        });
+        const [ownerSession, guestSession] = await timeout(Promise.all([
+          authenticateOwner(ownerConnection, owner, invitation),
+          acceptGuest(guestConnection, guest, invitation.token),
+        ]), "expiring mutual pairing");
+        const started = Date.now();
+        while (ownerSession.state !== "expired" || guestSession.state !== "expired") {
+          if (Date.now() - started > 3000) throw new Error("authenticated session did not expire");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        if (ownerSession.isAuthorized("photo.read") || guestSession.isAuthorized("photo.read")) {
+          throw new Error("expired session retained capability authorization");
+        }
+        let ownerRejected = false;
+        let guestRejected = false;
+        try { ownerSession.assertAuthorized("photo.read"); } catch { ownerRejected = true; }
+        try { guestSession.assertAuthorized("photo.read"); } catch { guestRejected = true; }
+        if (!ownerRejected || !guestRejected) throw new Error("expired session assertion authorized a capability");
+        let expiredRpcRejected = false;
+        try { budgetedRpcPeer(ownerConnection, ownerSession); } catch { expiredRpcRejected = true; }
+        if (!expiredRpcRejected) throw new Error("expired session created an RPC peer");
+        await Promise.all([ownerSession.close(), guestSession.close()]);
+      }
+
+      async function makePair() {
+        const ownerPeerConnection = new RTCPeerConnection({ iceServers: [] });
+        const guestPeerConnection = new RTCPeerConnection({ iceServers: [] });
+        const ownerBudget = createResourceBudgetContext();
+        const guestBudget = createResourceBudgetContext();
+        budgets.push(ownerBudget, guestBudget);
+        peers.push(ownerPeerConnection, guestPeerConnection);
+        const ownerPeer = createWebRTCPeer(ownerPeerConnection, { resourceBudget: ownerBudget });
+        const guestPeer = createWebRTCPeer(guestPeerConnection, { resourceBudget: guestBudget });
+        facades.push(ownerPeer, guestPeer);
+        const ownerConnection = ownerPeer.createConnection("infra-auth-check");
+        const guestConnectionReady = new Promise((resolve, reject) => {
+          const cancel = setTimeout(() => reject(new Error("incoming channel timed out")), 10000);
+          guestPeer.onConnection((connection) => {
+            clearTimeout(cancel);
+            resolve(connection);
+          });
+        });
+        await ownerPeerConnection.setLocalDescription(await ownerPeerConnection.createOffer());
+        await waitForIce(ownerPeerConnection);
+        await guestPeerConnection.setRemoteDescription(ownerPeerConnection.localDescription);
+        await guestPeerConnection.setLocalDescription(await guestPeerConnection.createAnswer());
+        await waitForIce(guestPeerConnection);
+        await ownerPeerConnection.setRemoteDescription(guestPeerConnection.localDescription);
+        const guestConnection = await guestConnectionReady;
+        connectionBudgets.set(ownerConnection, ownerBudget);
+        connectionBudgets.set(guestConnection, guestBudget);
+        await Promise.all([waitForConnection(ownerConnection), waitForConnection(guestConnection)]);
+        return { ownerConnection, guestConnection };
+      }
+
+      try {
+        const storeName = "infrazero-task012-security-evidence";
+        const firstStore = await openIndexedDBPeerIdentityStore({ databaseName: storeName });
+        const persistedOwner = await firstStore.getOrCreate("owner");
+        const persistedGuest = await firstStore.getOrCreate("guest");
+        firstStore.close();
+        const reopenedStore = await openIndexedDBPeerIdentityStore({ databaseName: storeName });
+        const reloadedOwner = await reopenedStore.getOrCreate("owner");
+        const reloadedGuest = await reopenedStore.getOrCreate("guest");
+        if (reloadedOwner.fingerprint !== persistedOwner.fingerprint || reloadedGuest.fingerprint !== persistedGuest.fingerprint) {
+          throw new Error("IndexedDB did not preserve identity across store reopen");
+        }
+        await reopenedStore.remove("owner");
+        await reopenedStore.remove("guest");
+        reopenedStore.close();
+
+        // Transfer frames have a dedicated connection and its own bound session.
+        const transferPair = await makePair();
+        const transferInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.transfer"],
+          expiresAt: Date.now() + 60000,
+        });
+        const [transferOwnerSession, transferGuestSession] = await timeout(Promise.all([
+          authenticateOwner(transferPair.ownerConnection, reloadedOwner, transferInvitation),
+          acceptGuest(transferPair.guestConnection, reloadedGuest, transferInvitation.token),
+        ]), "transfer pairing", 20000);
+        const transferReceiver = createBinaryTransferPeer(transferPair.ownerConnection, {
+          session: transferOwnerSession,
+          resourceBudget: connectionBudgets.get(transferPair.ownerConnection),
+        });
+        const transferSender = createBinaryTransferPeer(transferPair.guestConnection, {
+          session: transferGuestSession,
+          resourceBudget: connectionBudgets.get(transferPair.guestConnection),
+        });
+        let unsubscribeTransfer = () => {};
+        const transferResult = new Promise((resolve, reject) => {
+          unsubscribeTransfer = transferReceiver.onTransfer(resolve);
+          transferReceiver.onError(reject);
+        });
+        const sentBytes = Uint8Array.from({ length: 256 * 1024 + 37 }, (_, index) => index % 251);
+        await transferSender.send(sentBytes);
+        const received = await timeout(transferResult, "budgeted transfer receiver");
+        if (received.bytes.length !== sentBytes.length || !received.bytes.every((byte, index) => byte === sentBytes[index])) throw new Error("budgeted transfer bytes differ");
+        unsubscribeTransfer();
+        // Regression for the earlier timeout: RPC and transfer cannot share a
+        // connection. RPC rejects transfer frames as malformed and closes it.
+        const mixedOwnerRpc = budgetedRpcPeer(transferPair.ownerConnection, transferOwnerSession);
+        const mixedGuestRpc = budgetedRpcPeer(transferPair.guestConnection, transferGuestSession);
+        let mixedDelivered = false;
+        transferReceiver.onTransfer(() => { mixedDelivered = true; });
+        await transferSender.send(new Uint8Array([4, 5, 6, 7])).catch(() => {});
+        await waitForCondition(() => transferPair.ownerConnection.state !== "connected", "mixed protocol disconnect");
+        if (mixedDelivered) throw new Error("mixed protocol transfer unexpectedly completed");
+        mixedOwnerRpc.close();
+        mixedGuestRpc.close();
+        transferSender.close();
+        transferReceiver.close();
+        await Promise.all([transferOwnerSession.close(), transferGuestSession.close()]);
+
+        const { ownerConnection, guestConnection } = await makePair();
+        const invitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.control", "photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const [ownerSession, guestSession] = await timeout(Promise.all([
+          authenticateOwner(ownerConnection, reloadedOwner, invitation),
+          acceptGuest(guestConnection, reloadedGuest, invitation.token),
+        ]), "mutual pairing", 20000);
+        for (const invalidOptions of [
+          { maxActiveRequests: 0 },
+          { maxPendingCalls: 257 },
+          { maxRequestBytes: 65537 },
+          { maxTimeoutMs: 120001 },
+        ]) {
+          let invalidLimitsRejected = false;
+          try { budgetedRpcPeer(ownerConnection, ownerSession, invalidOptions); } catch { invalidLimitsRejected = true; }
+          if (!invalidLimitsRejected) throw new Error("RPC accepted a limit outside its hard ceiling");
+        }
+        ownerSession.assertAuthorized("photo.control");
+        guestSession.assertAuthorized("photo.read");
+        let scopeRejected = false;
+        try { guestSession.assertAuthorized("database.admin"); } catch { scopeRejected = true; }
+        if (!scopeRejected) throw new Error("undeclared capability was authorized");
+
+        let readDispatches = 0;
+        const ownerRpc = budgetedRpcPeer(ownerConnection, ownerSession, {
+          maxActiveRequests: 1,
+          maxResponseBytes: 1024,
+        });
+        const guestRpc = budgetedRpcPeer(guestConnection, guestSession, {
+          maxPendingCalls: 1,
+          maxRequestBytes: 1024,
+        });
+        ownerRpc.registerMethod("photo.read", "photo.read", (payload) => {
+          readDispatches += 1;
+          return { payload, binary: new Uint8Array([7, 8, 9]) };
+        });
+        const rpcResult = await timeout(guestRpc.call(
+          "photo.read",
+          { selection: "current", optional: null, buffer: new Uint8Array([1, 2, 3]) },
+          { capability: "photo.read" },
+        ), "authenticated RPC call");
+        if (typeof rpcResult !== "object" || rpcResult === null || rpcResult instanceof Uint8Array ||
+          !(rpcResult.binary instanceof Uint8Array) || rpcResult.binary.join(",") !== "7,8,9") {
+          throw new Error("RPC did not preserve its structured binary result");
+        }
+        if (rpcResult.payload.optional !== null ||
+          !(rpcResult.payload.buffer instanceof Uint8Array) ||
+          rpcResult.payload.buffer.join(",") !== "1,2,3") {
+          throw new Error("RPC did not preserve null and binary request values");
+        }
+        if (readDispatches !== 1) throw new Error("authenticated RPC dispatched more than once");
+        let rpcScopeRejected = false;
+        try {
+          await guestRpc.call("photo.read", null, { capability: "database.admin" });
+        } catch {
+          rpcScopeRejected = true;
+        }
+        if (!rpcScopeRejected || readDispatches !== 1) {
+          throw new Error("unauthorized RPC call reached the registered handler");
+        }
+        let unknownMethodRejected = false;
+        try {
+          await guestRpc.call("unregistered.method", null, { capability: "photo.read" });
+        } catch {
+          unknownMethodRejected = true;
+        }
+        if (!unknownMethodRejected || readDispatches !== 1) {
+          throw new Error("unregistered RPC method reached a handler");
+        }
+        let oversizedRequestRejected = false;
+        try {
+          await guestRpc.call("photo.read", new Uint8Array(2048), { capability: "photo.read" });
+        } catch {
+          oversizedRequestRejected = true;
+        }
+        if (!oversizedRequestRejected || readDispatches !== 1) {
+          throw new Error("oversized RPC request reached a handler");
+        }
+        let malformedPayloadRejected = false;
+        try {
+          await guestRpc.call("photo.read", undefined, { capability: "photo.read" });
+        } catch (error) {
+          malformedPayloadRejected = error instanceof RpcError &&
+            error.code === "invalid-request" && error.outcome === "not-started";
+        }
+        if (!malformedPayloadRejected || readDispatches !== 1) {
+          throw new Error("malformed RPC payload reached a handler");
+        }
+        let oversizedResultRejected = false;
+        ownerRpc.registerMethod("photo.large", "photo.read", () => new Uint8Array(2048));
+        try {
+          await guestRpc.call("photo.large", null, { capability: "photo.read" });
+        } catch (error) {
+          oversizedResultRejected = error instanceof RpcError &&
+            error.remoteCode === "message-too-large" && error.outcome === "completed";
+        }
+        if (!oversizedResultRejected) throw new Error("oversized RPC result was accepted");
+
+        let handlerFailureSanitized = false;
+        ownerRpc.registerMethod("photo.fail", "photo.read", () => {
+          throw new Error("private application detail");
+        });
+        try {
+          await guestRpc.call("photo.fail", null, { capability: "photo.read" });
+        } catch (error) {
+          handlerFailureSanitized = error instanceof RpcError &&
+            error.message === "Remote handler failed" &&
+            error.remoteCode === "handler-failed" && error.outcome === "completed" &&
+            !error.message.includes("private application detail");
+        }
+        if (!handlerFailureSanitized) throw new Error("remote handler error was not sanitized");
+
+        let abortStartedResolve;
+        let abortObservedResolve;
+        const abortStarted = new Promise((resolve) => { abortStartedResolve = resolve; });
+        const abortObserved = new Promise((resolve) => { abortObservedResolve = resolve; });
+        ownerRpc.registerMethod("photo.wait", "photo.read", (_payload, context) => new Promise((resolve) => {
+          abortStartedResolve();
+          context.signal.addEventListener("abort", () => {
+            abortObservedResolve();
+            resolve(null);
+          }, { once: true });
+        }));
+        const abortController = new AbortController();
+        const abortedCall = guestRpc.call("photo.wait", null, {
+          capability: "photo.read",
+          signal: abortController.signal,
+        });
+        await timeout(abortStarted, "abort handler start");
+        let capacityDispatches = 0;
+        ownerRpc.registerMethod("photo.capacity", "photo.read", () => {
+          capacityDispatches += 1;
+          return null;
+        });
+        let capacityErrorResolve;
+        const capacityError = new Promise((resolve) => { capacityErrorResolve = resolve; });
+        const stopObservingCapacity = guestConnection.onMessage((bytes) => {
+          try {
+            const envelope = decodeEnvelope(bytes);
+            if (envelope.type === "error" && envelope.id === "manual-active-capacity") {
+              capacityErrorResolve(envelope.error);
+            }
+          } catch {}
+        });
+        await guestConnection.send(encodeEnvelope({
+          version: 1,
+          type: "request",
+          id: "manual-active-capacity",
+          method: "photo.capacity",
+          payload: null,
+        }));
+        const activeCapacityError = await timeout(capacityError, "active capacity error");
+        stopObservingCapacity();
+        let pendingCapacityRejected = false;
+        try {
+          await guestRpc.call("photo.capacity", null, { capability: "photo.read" });
+        } catch (error) {
+          pendingCapacityRejected = error instanceof RpcError && error.code === "resource-exhausted" &&
+            error.outcome === "not-started";
+        }
+        if (activeCapacityError.code !== "resource-exhausted" ||
+          activeCapacityError.outcome !== "not-started" ||
+          !pendingCapacityRejected || capacityDispatches !== 0) {
+          throw new Error("active or pending request limit did not reject before dispatch");
+        }
+        abortController.abort();
+        let callerAbortObserved = false;
+        try { await abortedCall; } catch (error) { callerAbortObserved = error instanceof RpcError && error.code === "aborted" && error.outcome === "unknown"; }
+        await timeout(abortObserved, "remote abort propagation");
+        if (!callerAbortObserved) throw new Error("caller abort did not reject the RPC call");
+
+        let duplicateDispatches = 0;
+        ownerRpc.registerMethod("photo.duplicate", "photo.read", () => {
+          duplicateDispatches += 1;
+          return null;
+        });
+        const duplicateEnvelope = {
+          version: 1,
+          type: "request",
+          id: "manual-completed-request",
+          method: "photo.duplicate",
+          payload: null,
+        };
+        await guestConnection.send(encodeEnvelope(duplicateEnvelope));
+        await waitForCondition(() => duplicateDispatches === 1, "first manual RPC dispatch");
+        await guestConnection.send(encodeEnvelope(duplicateEnvelope));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (duplicateDispatches !== 1) throw new Error("completed duplicate request dispatched twice");
+
+        let timeoutStartedResolve;
+        let timeoutObservedResolve;
+        const timeoutStarted = new Promise((resolve) => { timeoutStartedResolve = resolve; });
+        const timeoutObserved = new Promise((resolve) => { timeoutObservedResolve = resolve; });
+        ownerRpc.registerMethod("photo.timeout", "photo.read", (_payload, context) => new Promise((resolve) => {
+          timeoutStartedResolve();
+          context.signal.addEventListener("abort", () => {
+            timeoutObservedResolve();
+            resolve(null);
+          }, { once: true });
+        }));
+        let timeoutRejected = false;
+        const timeoutCall = guestRpc.call("photo.timeout", null, {
+          capability: "photo.read",
+          timeoutMs: 150,
+        });
+        await timeout(timeoutStarted, "timeout handler start");
+        try { await timeoutCall; } catch (error) { timeoutRejected = error instanceof RpcError && error.code === "timeout" && error.outcome === "unknown"; }
+        await timeout(timeoutObserved, "timeout cancellation propagation");
+        if (!timeoutRejected) throw new Error("timed-out RPC call did not reject");
+
+        let closeStartedResolve;
+        let closeObservedResolve;
+        const closeStarted = new Promise((resolve) => { closeStartedResolve = resolve; });
+        const closeObserved = new Promise((resolve) => { closeObservedResolve = resolve; });
+        ownerRpc.registerMethod("photo.close", "photo.read", (_payload, context) => new Promise((resolve) => {
+          closeStartedResolve();
+          context.signal.addEventListener("abort", () => {
+            closeObservedResolve();
+            resolve(null);
+          }, { once: true });
+        }));
+        const closedCall = guestRpc.call("photo.close", null, { capability: "photo.read" });
+        await timeout(closeStarted, "close handler start");
+        guestRpc.close();
+        let closeRejected = false;
+        try { await closedCall; } catch (error) { closeRejected = error instanceof RpcError && error.code === "closed"; }
+        ownerRpc.close();
+        await timeout(closeObserved, "RPC close cleanup");
+        if (!closeRejected) throw new Error("closing RPC peer did not reject pending calls");
+
+
+        await runExpiredSession(reloadedOwner, reloadedGuest);
+
+        await runRejectedPairing(reloadedOwner, reloadedGuest, invitation, "replayed-invitation");
+
+        const alteredProofInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, reloadedGuest, alteredProofInvitation, "altered-proof");
+        const alteredCapabilityInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, reloadedGuest, alteredCapabilityInvitation, "altered-capability-proof");
+        const alteredFingerprintInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, reloadedGuest, alteredFingerprintInvitation, "altered-fingerprint");
+
+        const intendedGuest = await createPeerIdentity();
+        const wrongPeerInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: intendedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, reloadedGuest, wrongPeerInvitation, "wrong-peer");
+
+        const outOfOrderInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, reloadedGuest, outOfOrderInvitation, "out-of-order");
+
+        for (const mode of ["missing-local-sdp-fingerprint", "ambiguous-local-sdp-fingerprint", "remote-sdp-certificate-mismatch", "missing-certificates", "missing-dtls", "closed-dtls"]) {
+          const bindingFailureInvitation = await createPairingInvitation(reloadedOwner, {
+            capabilities: ["photo.read"],
+            expiresAt: Date.now() + 60000,
+          });
+          await runBindingFailure(reloadedOwner, reloadedGuest, bindingFailureInvitation, mode);
+        }
+
+        const expiredInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 1,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await runRejectedPairing(reloadedOwner, reloadedGuest, expiredInvitation, "expired-invitation");
+
+        const malformedInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runMalformedInvitation(reloadedOwner, reloadedGuest, malformedInvitation);
+
+        const disconnectedInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runDisconnectedHandshake(reloadedOwner, disconnectedInvitation);
+
+        const pendingRevocationInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRevokedPendingHandshake(reloadedOwner, pendingRevocationInvitation);
+
+        const rotatedOwner = await createPeerIdentity();
+        const rotatedGuest = await createPeerIdentity();
+        const staleGuestInvitation = await createPairingInvitation(reloadedOwner, {
+          expectedPeerFingerprint: reloadedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        await runRejectedPairing(reloadedOwner, rotatedGuest, staleGuestInvitation, "wrong-peer");
+        const rotatedInvitation = await createPairingInvitation(rotatedOwner, {
+          expectedPeerFingerprint: rotatedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const rotatedPair = await makePair();
+        const [rotatedOwnerSession, rotatedGuestSession] = await timeout(Promise.all([
+          authenticateOwner(rotatedPair.ownerConnection, rotatedOwner, rotatedInvitation),
+          acceptGuest(rotatedPair.guestConnection, rotatedGuest, rotatedInvitation.token),
+        ]), "rotated identity pairing");
+        if (rotatedOwnerSession.remoteIdentityFingerprint !== rotatedGuest.fingerprint ||
+          rotatedGuestSession.remoteIdentityFingerprint !== rotatedOwner.fingerprint) {
+          throw new Error("rotated identities were not bound to the new session");
+        }
+        await rotatedPair.guestConnection.disconnect("credential rotation reconnect regression");
+        await waitForCondition(() => rotatedOwnerSession.state === "disconnected" &&
+          rotatedGuestSession.state === "disconnected", "rotated session disconnect");
+        let oldRotatedSessionRejected = false;
+        try { rotatedOwnerSession.assertAuthorized("photo.read"); } catch { oldRotatedSessionRejected = true; }
+        if (!oldRotatedSessionRejected) throw new Error("old rotated session remained authorized after disconnect");
+
+        const reconnectInvitation = await createPairingInvitation(rotatedOwner, {
+          expectedPeerFingerprint: rotatedGuest.fingerprint,
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const reconnectPair = await makePair();
+        const [reconnectedOwnerSession, reconnectedGuestSession] = await timeout(Promise.all([
+          authenticateOwner(reconnectPair.ownerConnection, rotatedOwner, reconnectInvitation),
+          acceptGuest(reconnectPair.guestConnection, rotatedGuest, reconnectInvitation.token),
+        ]), "fresh reconnect pairing");
+        const reconnectOwnerRpc = budgetedRpcPeer(reconnectPair.ownerConnection, reconnectedOwnerSession);
+        const reconnectGuestRpc = budgetedRpcPeer(reconnectPair.guestConnection, reconnectedGuestSession);
+        reconnectOwnerRpc.registerMethod("photo.rotation-check", "photo.read", () => "fresh-session");
+        const rotationCall = await reconnectGuestRpc.call("photo.rotation-check", null, { capability: "photo.read" });
+        if (rotationCall !== "fresh-session") throw new Error("reconnect did not use a fresh authorized session");
+        reconnectOwnerRpc.close();
+        reconnectGuestRpc.close();
+        await Promise.all([
+          rotatedOwnerSession.close(),
+          rotatedGuestSession.close(),
+          reconnectedOwnerSession.close(),
+          reconnectedGuestSession.close(),
+        ]);
+
+        const mediaPeerConnection = new RTCPeerConnection();
+        mediaPeerConnection.addTransceiver("audio");
+        let mediaPeerRejected = false;
+        try { createWebRTCPeer(mediaPeerConnection); } catch { mediaPeerRejected = true; }
+        mediaPeerConnection.close();
+        if (!mediaPeerRejected) throw new Error("peer facade accepted a peer connection with RTP transceivers");
+
+        invitation.revoke();
+        await timeout(new Promise((resolve, reject) => {
+          const started = Date.now();
+          const check = () => {
+            if (ownerSession.state === "revoked" && guestSession.state === "disconnected") return resolve();
+            if (Date.now() - started > 3000) return reject(new Error("revocation did not close the authenticated connection"));
+            setTimeout(check, 10);
+          };
+          check();
+        }), "revocation");
+        for (const [connection, session] of [
+          [ownerConnection, ownerSession],
+          [guestConnection, guestSession],
+        ]) {
+          let revokedRpcRejected = false;
+          try { budgetedRpcPeer(connection, session); } catch { revokedRpcRejected = true; }
+          if (!revokedRpcRejected) throw new Error("revoked or disconnected session created an RPC peer");
+        }
+
+        const duplicatePair = await makePair();
+        const duplicateInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const [duplicateOwnerSession, duplicateGuestSession] = await timeout(
+          Promise.all([
+            authenticateOwner(
+              duplicatePair.ownerConnection,
+              reloadedOwner,
+              duplicateInvitation,
+            ),
+            acceptGuest(
+              duplicatePair.guestConnection,
+              reloadedGuest,
+              duplicateInvitation.token,
+            ),
+          ]),
+          "duplicate-active-ID pairing",
+        );
+        const duplicateRpc = budgetedRpcPeer(
+          duplicatePair.ownerConnection,
+          duplicateOwnerSession,
+        );
+        let activeDuplicateDispatches = 0;
+        duplicateRpc.registerMethod(
+          "photo.duplicate-active",
+          "photo.read",
+          (_payload, context) => {
+            activeDuplicateDispatches += 1;
+            return new Promise((resolve) => {
+              context.signal.addEventListener("abort", () => resolve(null), {
+                once: true,
+              });
+            });
+          },
+        );
+        const activeDuplicateEnvelope = {
+          version: 1,
+          type: "request",
+          id: "manual-active-request",
+          method: "photo.duplicate-active",
+          payload: null,
+        };
+        await duplicatePair.guestConnection.send(
+          encodeEnvelope(activeDuplicateEnvelope),
+        );
+        await waitForCondition(
+          () => activeDuplicateDispatches === 1,
+          "first active duplicate-ID dispatch",
+        );
+        await duplicatePair.guestConnection.send(
+          encodeEnvelope(activeDuplicateEnvelope),
+        );
+        await waitForCondition(
+          () => duplicatePair.ownerConnection.state !== "connected",
+          "active duplicate-ID connection failure",
+        );
+        if (activeDuplicateDispatches !== 1) {
+          throw new Error("active duplicate request dispatched more than once");
+        }
+        duplicateRpc.close();
+        await Promise.all([
+          duplicateOwnerSession.close(),
+          duplicateGuestSession.close(),
+        ]);
+
+        const malformedFramePair = await makePair();
+        const malformedFrameInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const [malformedFrameOwnerSession, malformedFrameGuestSession] = await timeout(
+          Promise.all([
+            authenticateOwner(
+              malformedFramePair.ownerConnection,
+              reloadedOwner,
+              malformedFrameInvitation,
+            ),
+            acceptGuest(
+              malformedFramePair.guestConnection,
+              reloadedGuest,
+              malformedFrameInvitation.token,
+            ),
+          ]),
+          "malformed-frame pairing",
+        );
+        const malformedFrameRpc = budgetedRpcPeer(
+          malformedFramePair.ownerConnection,
+          malformedFrameOwnerSession,
+        );
+        let malformedFrameDispatches = 0;
+        malformedFrameRpc.registerMethod("photo.malformed", "photo.read", () => {
+          malformedFrameDispatches += 1;
+          return null;
+        });
+        await malformedFramePair.guestConnection.send(
+          new TextEncoder().encode("{"),
+        );
+        await waitForCondition(
+          () => malformedFramePair.ownerConnection.state !== "connected",
+          "malformed-frame failure",
+        );
+        if (malformedFrameDispatches !== 0) {
+          throw new Error("malformed RPC frame reached a handler");
+        }
+        malformedFrameRpc.close();
+        await Promise.all([
+          malformedFrameOwnerSession.close(),
+          malformedFrameGuestSession.close(),
+        ]);
+
+        const disconnectPair = await makePair();
+        const disconnectInvitation = await createPairingInvitation(reloadedOwner, {
+          capabilities: ["photo.read"],
+          expiresAt: Date.now() + 60000,
+        });
+        const [disconnectOwnerSession, disconnectGuestSession] = await timeout(
+          Promise.all([
+            authenticateOwner(
+              disconnectPair.ownerConnection,
+              reloadedOwner,
+              disconnectInvitation,
+            ),
+            acceptGuest(
+              disconnectPair.guestConnection,
+              reloadedGuest,
+              disconnectInvitation.token,
+            ),
+          ]),
+          "disconnect RPC pairing",
+        );
+        const disconnectOwnerRpc = budgetedRpcPeer(
+          disconnectPair.ownerConnection,
+          disconnectOwnerSession,
+        );
+        const disconnectGuestRpc = budgetedRpcPeer(
+          disconnectPair.guestConnection,
+          disconnectGuestSession,
+        );
+        let disconnectStartedResolve;
+        let disconnectAbortedResolve;
+        const disconnectStarted = new Promise((resolve) => { disconnectStartedResolve = resolve; });
+        const disconnectAborted = new Promise((resolve) => { disconnectAbortedResolve = resolve; });
+        disconnectOwnerRpc.registerMethod("photo.disconnect", "photo.read", (_payload, context) => new Promise((resolve) => {
+          disconnectStartedResolve();
+          context.signal.addEventListener("abort", () => {
+            disconnectAbortedResolve();
+            resolve(null);
+          }, { once: true });
+        }));
+        const disconnectCall = disconnectGuestRpc.call("photo.disconnect", null, {
+          capability: "photo.read",
+        });
+        await timeout(disconnectStarted, "disconnect handler start");
+        await disconnectPair.guestConnection.disconnect("RPC disconnect regression");
+        let disconnectRejected = false;
+        try { await disconnectCall; } catch (error) {
+          disconnectRejected = error instanceof RpcError && error.code === "disconnected" &&
+            error.outcome === "unknown";
+        }
+        await timeout(disconnectAborted, "disconnect cancellation propagation");
+        if (!disconnectRejected) throw new Error("disconnect did not reject pending RPC with unknown outcome");
+        disconnectOwnerRpc.close();
+        disconnectGuestRpc.close();
+        await Promise.all([
+          disconnectOwnerSession.close(),
+          disconnectGuestSession.close(),
+        ]);
+
+        output.textContent = JSON.stringify({
+          result: "PASS",
+          browser: navigator.userAgent,
+          signaling: "local SDP exchange in this page; no external service",
+          iceServers: [],
+          runtimeLocalBudgetsEnabled: true,
+          dedicatedAuthenticatedBudgetedTransfer: true,
+          mixedRpcTransferRejected: true,
+          identityStorageSurvivedStoreReopen: true,
+          mutualIdentityAndChannelBinding: true,
+          grantedCapabilities: [...guestSession.capabilities],
+          undeclaredCapabilityRejected: scopeRejected,
+          revocationClosedConnection: true,
+          expiredSessionRejected: true,
+          rotatedIdentityRequiresFreshInvitation: true,
+          reconnectRequiresFreshAuthenticatedSession: true,
+          authenticatedRpcRoundTrip: true,
+          unauthorizedRpcRejectedBeforeDispatch: true,
+          boundedRpcPayloadsRejected: true,
+          rpcActiveLimitAndDuplicateRejection: true,
+          duplicateActiveIdFailsClosed: true,
+          malformedFrameFailsClosed: true,
+          rpcDisconnectCleanup: true,
+          rpcAbortTimeoutAndErrorCleanup: true,
+          rejectedCases: ["replayed-invitation", "altered-proof", "altered-capability-proof", "altered-fingerprint", "wrong-peer", "out-of-order", "missing-local-sdp-fingerprint", "ambiguous-local-sdp-fingerprint", "remote-sdp-certificate-mismatch", "missing-certificates", "missing-dtls", "closed-dtls", "expired-invitation", "malformed-invitation", "disconnected-handshake", "revoked-pending-handshake"],
+          mediaPeerConnectionRejected: true,
+        }, null, 2);
+      } catch (error) {
+        output.textContent = JSON.stringify({
+          result: "FAIL",
+          error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        }, null, 2);
+        throw error;
+      } finally {
+        await Promise.all(facades.map((facade) => facade.close()));
+        for (const budget of budgets) budget.close();
+        for (const peer of peers) peer.close();
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><title>PeerJS signaling transport contract</title>
+<script src="/node_modules/peerjs/dist/peerjs.min.js"></script>
+<pre id="result">Running local provider-signaled transport contract…</pre>
+<script type="module">
+import {createWebRTCPeer} from '/infra/index.js';
+import {runTransportContract} from '/tests/transport-contract.js';
+const output=document.querySelector('#result');
+const peers=[],pcs=[],facades=[];
+const timeout=(p,label)=>Promise.race([p,new Promise((_,reject)=>setTimeout(()=>reject(new Error(`${label} timed out`)),20000))]);
+const event=(target,name)=>timeout(new Promise((resolve,reject)=>{target.once(name,resolve);target.once('error',reject);}),name);
+const ice=pc=>timeout(new Promise(resolve=>{if(pc.iceGatheringState==='complete')return resolve();pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete')resolve();});}),'ICE gathering');
+const connected=c=>c.state==='connected'?Promise.resolve():timeout(new Promise((resolve,reject)=>{const off=c.onStateChange(x=>{if(x.state==='connected'){off();resolve();}else if(x.state==='failed'||x.state==='disconnected'){off();reject(new Error('channel closed'));}});}),'channel');
+try {
+  const leftPeer=new Peer({config:{iceServers:[]}}),rightPeer=new Peer({config:{iceServers:[]}});peers.push(leftPeer,rightPeer);
+  const [,rightId]=await Promise.all([event(leftPeer,'open'),event(rightPeer,'open')]);
+  const incoming=event(rightPeer,'connection');
+  const leftSignal=leftPeer.connect(rightId,{reliable:true,serialization:'raw'});
+  const rightSignal=await incoming;
+  await Promise.all([event(leftSignal,'open'),event(rightSignal,'open')]);
+  const leftPC=new RTCPeerConnection({iceServers:[]}),rightPC=new RTCPeerConnection({iceServers:[]});pcs.push(leftPC,rightPC);
+  const leftFacade=createWebRTCPeer(leftPC,{maxMessageBytes:3}),rightFacade=createWebRTCPeer(rightPC,{maxMessageBytes:3});facades.push(leftFacade,rightFacade);
+  const incomingChannel=timeout(new Promise(resolve=>rightFacade.onConnection(resolve)),'incoming InfraZero channel');
+  const left=leftFacade.createConnection('infra-contract');
+  const answer=timeout(new Promise((resolve,reject)=>leftSignal.on('data',async bytes=>{try{await leftPC.setRemoteDescription(JSON.parse(new TextDecoder().decode(bytes)));resolve();}catch(e){reject(e);}})),'answer');
+  rightSignal.on('data',async bytes=>{try{await rightPC.setRemoteDescription(JSON.parse(new TextDecoder().decode(bytes)));await rightPC.setLocalDescription(await rightPC.createAnswer());await ice(rightPC);rightSignal.send(new TextEncoder().encode(JSON.stringify(rightPC.localDescription)));}catch(e){output.textContent=JSON.stringify({result:'FAIL',error:e.message});}});
+  await leftPC.setLocalDescription(await leftPC.createOffer());await ice(leftPC);leftSignal.send(new TextEncoder().encode(JSON.stringify(leftPC.localDescription)));
+  await answer;const right=await incomingChannel;await Promise.all([connected(left),connected(right)]);
+  const evidence=await runTransportContract('peerjs-signaled-webrtc',async()=>[left,right]);
+  output.textContent=JSON.stringify({result:'PASS',browser:navigator.userAgent,signaling:'PeerJS public PeerServer and direct data connection',iceServers:[],evidence},null,2);
+} catch(e){output.textContent=JSON.stringify({result:'FAIL',error:e instanceof Error?e.stack:String(e)},null,2);}
+finally {await Promise.all(facades.map(f=>f.close()));for(const pc of pcs)pc.close();for(const peer of peers)peer.destroy();}
+</script>

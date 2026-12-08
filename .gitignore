@@ -1,0 +1,9 @@
+# Local reference checkouts and generated artefacts
+/reference/*
+!/reference/.gitkeep
+/node_modules/
+/dist/
+/coverage/
+/playwright-report/
+/test-results/
+

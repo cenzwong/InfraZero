@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>InfraZero Unkernel local spike</title><pre id="result">starting</pre><script type="module">
+import {createKernel, checkSupport} from './node_modules/unkernel/dist/web.mjs';
+const out = document.querySelector('#result'); const log = x => { out.textContent += '\n' + JSON.stringify(x); }; window.done = false;
+try { log({agent:navigator.userAgent, isolation:crossOriginIsolated, sab:typeof SharedArrayBuffer, wasm:typeof WebAssembly, worker:typeof Worker, quota:await navigator.storage.estimate(), support:await checkSupport()}); const start=performance.now(); const vm=await createKernel({memoryMiB:256,cpus:1,worker:true}); log({bootMs:performance.now()-start,stats:vm.stats()}); log({uname:await vm.exec('uname',['-a'])}); log({arch:await vm.exec('uname',['-m'])}); await vm.stop(); log({stopped:true}); } catch(e) { log({error:String(e),stack:e.stack}); } finally {window.done=true;}
+</script>

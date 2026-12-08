@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Bounded PeerJS-signaled WebRTC probe</title>
+<script src="/node_modules/peerjs/dist/peerjs.min.js"></script>
+<pre id="result">Loading</pre>
+<script type="module">
+import * as iz from '/infra/index.js';
+const report={result:'WAITING',browser:navigator.userAgent,events:[],errors:[]};
+const out=document.querySelector('#result');
+const update=()=>{out.textContent=JSON.stringify(report,null,2);};
+const peer=new Peer({config:{iceServers:[]},debug:0});
+const probe={peer,report,iz};window.probe=probe;
+probe.budget=iz.createResourceBudgetContext({maxActiveConnections:1,maxUnauthenticatedConnections:1,maxConnectionsPerIdentity:1});
+function attach(connection){
+  probe.signalConnection=connection;
+  connection.on('open',()=>{probe.signaling=iz.createPeerJSSignalingChannel(connection);report.result='SIGNALING';report.events.push('signal-open');update();});
+  connection.on('close',()=>{report.events.push('signal-close');update();});
+  connection.on('error',e=>{report.errors.push(e.type??e.message);update();});
+}
+peer.on('open',id=>{report.id=id;report.events.push('server-open');update();});
+peer.on('connection',attach);
+peer.on('error',e=>{report.errors.push(e.type??e.message);report.result='FAIL';update();});
+probe.connect=id=>attach(peer.connect(id,{reliable:true,serialization:'raw'}));
+probe.start=(role,attemptId)=>{
+  const connection=probe.signalConnection;
+  probe.establish='pending';
+  void iz.establishSignaledWebRTC({signaling:probe.signaling,peerId:connection.peer,attemptId,role,ice:{iceServers:[]},resourceBudget:probe.budget,timeoutMs:15000})
+    .then(handle=>{probe.handle=handle;probe.establish='PASS';report.events.push('infra-connected');update();})
+    .catch(()=>{probe.establish='FAIL';report.errors.push('establish-failed');update();});
+};
+update();
+</script>

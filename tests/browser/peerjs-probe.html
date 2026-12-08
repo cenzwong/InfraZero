@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>PeerJS isolated probe</title>
+<script src="/node_modules/peerjs/dist/peerjs.min.js"></script>
+<pre id="result">Loading</pre>
+<script>
+const out = document.querySelector('#result');
+const report = {result:'WAITING', browser:navigator.userAgent, events:[], received:[], errors:[]};
+const update = () => out.textContent = JSON.stringify(report, null, 2);
+const peer = new Peer({config:{iceServers:[]}, debug:0});
+window.probe = {peer, report};
+function attach(conn) {
+  window.probe.connection = conn;
+  conn.on('open', () => {report.events.push('data-open'); report.result='CONNECTED'; update();});
+  conn.on('data', data => {report.received.push(Array.from(new Uint8Array(data))); update();});
+  conn.on('close', () => {report.events.push('data-close'); update();});
+  conn.on('error', error => {report.errors.push(error.type ?? error.message); update();});
+}
+peer.on('open', id => {report.id=id; report.events.push('server-open'); update();});
+peer.on('connection', attach);
+peer.on('disconnected', () => {report.events.push('server-disconnected'); update();});
+peer.on('error', error => {report.errors.push(error.type ?? error.message); report.result='FAIL'; update();});
+window.probe.connect = id => attach(peer.connect(id, {reliable:true, serialization:'raw'}));
+window.probe.send = () => window.probe.connection.send(new Uint8Array([4,5,6,7]));
+update();
+</script>

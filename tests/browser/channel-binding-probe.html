@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InfraZero WebRTC channel-binding probe</title>
+  </head>
+  <body>
+    <h1>InfraZero WebRTC channel-binding probe</h1>
+    <pre id="result">Inspecting local data-channel statistics…</pre>
+    <script type="module">
+      const output = document.querySelector("#result");
+      const timeout = (promise, label) => Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), 10000)),
+      ]);
+      const waitFor = (target, eventName, predicate = () => true) => timeout(new Promise((resolve) => {
+        if (predicate()) return resolve();
+        const handler = () => {
+          if (!predicate()) return;
+          target.removeEventListener(eventName, handler);
+          resolve();
+        };
+        target.addEventListener(eventName, handler);
+      }), eventName);
+      const waitForIce = (peer) => waitFor(
+        peer,
+        "icegatheringstatechange",
+        () => peer.iceGatheringState === "complete",
+      );
+      const peers = [];
+      const project = (stat) => ({
+        id: stat.id,
+        type: stat.type,
+        dataChannelIdentifier: stat.dataChannelIdentifier,
+        transportId: stat.transportId,
+        remoteCertificateId: stat.remoteCertificateId,
+        localCertificateId: stat.localCertificateId,
+        fingerprint: stat.fingerprint,
+        fingerprintAlgorithm: stat.fingerprintAlgorithm,
+        dtlsState: stat.dtlsState,
+      });
+
+      try {
+        const leftPeer = new RTCPeerConnection({ iceServers: [] });
+        const rightPeer = new RTCPeerConnection({ iceServers: [] });
+        peers.push(leftPeer, rightPeer);
+        const leftChannels = [
+          leftPeer.createDataChannel("binding-probe-a"),
+          leftPeer.createDataChannel("binding-probe-b"),
+        ];
+        const rightChannelsReady = new Promise((resolve) => {
+          const channels = [];
+          rightPeer.addEventListener("datachannel", (event) => {
+            channels.push(event.channel);
+            if (channels.length === 2) resolve(channels);
+          });
+        });
+
+        await leftPeer.setLocalDescription(await leftPeer.createOffer());
+        await waitForIce(leftPeer);
+        await rightPeer.setRemoteDescription(leftPeer.localDescription);
+        await rightPeer.setLocalDescription(await rightPeer.createAnswer());
+        await waitForIce(rightPeer);
+        await leftPeer.setRemoteDescription(rightPeer.localDescription);
+        const rightChannels = await rightChannelsReady;
+        await Promise.all([...leftChannels, ...rightChannels].map((channel) =>
+          waitFor(channel, "open", () => channel.readyState === "open"),
+        ));
+
+        const [leftStats, rightStats] = await Promise.all([
+          leftPeer.getStats(),
+          rightPeer.getStats(),
+        ]);
+        const summarize = async (peer, channels, report) => {
+          const entries = [...report.values()];
+          const dataChannels = channels.map((channel) => {
+            const matching = entries.find((stat) =>
+              stat.type === "data-channel" && stat.dataChannelIdentifier === channel.id,
+            );
+            return {
+              channelId: channel.id,
+              channelLabel: channel.label,
+              matchingDataChannelStats: matching ? project(matching) : null,
+            };
+          });
+          const remoteCertificates = peer.sctp?.transport?.getRemoteCertificates
+            ? await peer.sctp.transport.getRemoteCertificates()
+            : [];
+          const remoteCertificateFingerprints = await Promise.all(remoteCertificates.map(async (certificate) => {
+            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", certificate));
+            return [...digest].map((byte) => byte.toString(16).padStart(2, "0").toUpperCase()).join(":");
+          }));
+          const transports = entries.filter((stat) => stat.type === "transport").map((stat) => {
+            const remoteCertificate = entries.find((item) => item.id === stat.remoteCertificateId);
+            const localCertificate = entries.find((item) => item.id === stat.localCertificateId);
+            const remoteFingerprint = remoteCertificate?.fingerprint ?? null;
+            return {
+              ...project(stat),
+              remoteCertificate: remoteCertificate ? project(remoteCertificate) : null,
+              localCertificate: localCertificate ? project(localCertificate) : null,
+              remoteFingerprintMatchesCertificateChain: remoteFingerprint !== null && remoteCertificateFingerprints.includes(remoteFingerprint),
+            };
+          });
+          const bindingCandidates = transports.filter((stat) => stat.remoteFingerprintMatchesCertificateChain);
+          const dataChannelStats = entries
+            .filter((stat) => stat.type === "data-channel")
+            .map(project);
+          return {
+            sctpState: peer.sctp?.state ?? null,
+            sctpMaxMessageSize: peer.sctp?.maxMessageSize ?? null,
+            sctpTransportConstructor: peer.sctp?.transport?.constructor?.name ?? null,
+            hasGetRemoteCertificates: typeof peer.sctp?.transport?.getRemoteCertificates === "function",
+            remoteCertificateFingerprints,
+            bindingCandidates: bindingCandidates.map((stat) => ({
+              transportId: stat.id,
+              localFingerprint: stat.localCertificate?.fingerprint ?? null,
+              remoteFingerprint: stat.remoteCertificate?.fingerprint ?? null,
+            })),
+            dataChannels,
+            allDataChannelStats: dataChannelStats,
+            transports,
+          };
+        };
+
+        const left = await summarize(leftPeer, leftChannels, leftStats);
+        const right = await summarize(rightPeer, rightChannels, rightStats);
+        const leftRemote = left.bindingCandidates[0]?.remoteFingerprint;
+        const rightRemote = right.bindingCandidates[0]?.remoteFingerprint;
+        const leftLocal = left.bindingCandidates[0]?.localFingerprint;
+        const rightLocal = right.bindingCandidates[0]?.localFingerprint;
+        const proof = left.bindingCandidates.length === 1 &&
+          right.bindingCandidates.length === 1 &&
+          leftLocal !== null && rightLocal !== null &&
+          leftLocal === rightRemote && rightLocal === leftRemote;
+        const result = {
+          result: proof ? "PASS" : "FAIL",
+          browser: navigator.userAgent,
+          iceServers: [],
+          signaling: "local SDP exchange in this page; no external service",
+          oppositePeerCertificateFingerprintsMatch: proof,
+          left,
+          right,
+        };
+        for (const peer of peers) peer.close();
+        output.textContent = JSON.stringify(result, null, 2);
+      } catch (error) {
+        for (const peer of peers) peer.close();
+        output.textContent = JSON.stringify({
+          result: "FAIL",
+          error: error instanceof Error ? error.stack ?? error.message : String(error),
+        }, null, 2);
+        throw error;
+      }
+    </script>
+  </body>
+</html>
