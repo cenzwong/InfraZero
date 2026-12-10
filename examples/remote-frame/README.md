@@ -1,6 +1,6 @@
 # Remote Frame command slice
 
-This independently authored static consumer demonstrates a paired admin and frame role using authenticated InfraZero RPC. It uses three text cards to verify `frame.next` and `frame.previous` commands and returns the selected card as a correlated acknowledgement. An admin-only clear command demonstrates capability rejection.
+This independently authored static consumer demonstrates a paired admin and frame role using authenticated InfraZero.js RPC. It uses three text cards to verify `frame.next` and `frame.previous` commands and returns the selected card as a correlated acknowledgement. An admin-only clear command demonstrates capability rejection.
 
 ## Run
 
@@ -17,9 +17,9 @@ Open `http://127.0.0.1:4173/examples/remote-frame/?role=admin` and `http://127.0
 
 The example uses direct WebRTC with `iceServers: []`. It provides no signaling service, STUN/TURN, public discovery, NAT traversal guarantee or Internet reachability. It starts no Node service. The local Python HTTP server only serves static files. Source behavior is based on the accepted [photo-frame workload contract](../../docs/specs/photo-frame-workload.md); no donor implementation, text, CSS or assets are copied.
 
-The application-owned `playlist.js` module defines stable item IDs, monotonic revisions, snapshots, add/remove/reorder deltas and a bounded operation replay window. It enforces 128 items and 4 KiB HTTPS URL references without adding photo-specific concepts to InfraZero. `asset-store.js` applies 16 MiB per-file and 64 MiB aggregate limits. Recovery and cleanup stay in the consumer. Deterministic regressions are in `tests/remote-frame.test.ts`, `tests/remote-playlist.test.ts`, `tests/remote-assets.test.ts` and `tests/remote-recovery.test.ts`; generic malformed transfer framing remains covered by `tests/transfer.test.ts`.
+The application-owned `playlist.js` module defines stable item IDs, monotonic revisions, snapshots, add/remove/reorder deltas and a bounded operation replay window. It enforces 128 items and 4 KiB HTTPS URL references without adding photo-specific concepts to InfraZero.js. `asset-store.js` applies 16 MiB per-file and 64 MiB aggregate limits. Recovery and cleanup stay in the consumer. Deterministic regressions are in `tests/remote-frame.test.ts`, `tests/remote-playlist.test.ts`, `tests/remote-assets.test.ts` and `tests/remote-recovery.test.ts`; generic malformed transfer framing remains covered by `tests/transfer.test.ts`.
 
-The consumer-owned `asset-store.js` module combines InfraZero's generic bounded binary transfer with image validation and atomic IndexedDB playlist/asset commits. URL items store references only. `recovery.js` restores committed playlist state, compares revisions, asks for a full snapshot when the base is missing, aborts commits from replaced sessions, and tracks app-owned cleanup. Deterministic coverage is in `tests/remote-assets.test.ts` and `tests/remote-recovery.test.ts`.
+The consumer-owned `asset-store.js` module combines InfraZero.js's generic bounded binary transfer with image validation and atomic IndexedDB playlist/asset commits. URL items store references only. `recovery.js` restores committed playlist state, compares revisions, asks for a full snapshot when the base is missing, aborts commits from replaced sessions, and tracks app-owned cleanup. Deterministic coverage is in `tests/remote-assets.test.ts` and `tests/remote-recovery.test.ts`.
 
 To exercise real browser IndexedDB reload and missing-base behavior, open `recovery-check.html` from the same local static server. Commit a revision, reload, and confirm the stored revision returns. The check is local browser evidence; it does not simulate a WebRTC reconnect or test quota limits across browsers.
 

@@ -1,6 +1,6 @@
 # Remote Calculator
 
-This static browser example demonstrates invitation-based identity pairing, capability-checked RPC, and a subscribed application event using the InfraZero public API. The owner registers `calculator.add`; the guest invokes it and receives both the correlated RPC response and the `calculator.result` event. The invitation grants only `calculator.invoke` and `calculator.events`. A guest can send a well-formed unauthorized request and a malformed frame to observe rejection behavior.
+This static browser example demonstrates invitation-based identity pairing, capability-checked RPC, and a subscribed application event using the InfraZero.js public API. The owner registers `calculator.add`; the guest invokes it and receives both the correlated RPC response and the `calculator.result` event. The invitation grants only `calculator.invoke` and `calculator.events`. A guest can send a well-formed unauthorized request and a malformed frame to observe rejection behavior.
 
 ## Run
 

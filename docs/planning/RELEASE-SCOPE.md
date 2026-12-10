@@ -10,7 +10,7 @@ Trystero and PeerJS require independent compatibility and security evidence to b
 
 ## Experimental developer preview
 
-The release owner declined a restricted experimental developer preview on 2026-11-29. The first authorized general release is planned as `@cenzwong/infrazero@0.1.0` on npm under MIT, with SemVer and a changelog.
+The release owner declined a restricted experimental developer preview on 2026-11-29. The 2026-12-08 identity handoff updates the intended first public package to `infrazero@0.1.0` on npm under MIT, with SemVer and a changelog. The package remains private; no publication or release authorization is implied.
 
 ## General browser release
 

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="InfraZero.js is a browser-first JavaScript library. Your browser is the infrastructure."
+    />
+    <title>InfraZero.js — Your browser is the infrastructure</title>
+    <style>
+      :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+      body { max-width: 58rem; margin: 3rem auto; padding: 0 1.25rem; }
+      header { margin-bottom: 3rem; }
+      h1 { margin-bottom: 0; font-size: clamp(2.5rem, 8vw, 4rem); line-height: 1.1; }
+      h2 { margin-top: 2rem; }
+      .tagline { font-size: 1.35rem; font-weight: 650; }
+      .notice { border-inline-start: .25rem solid currentColor; padding: .25rem 1rem; }
+      li { margin-block: .5rem; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p>InfraZero · browser-first infrastructure</p>
+      <h1>InfraZero.js</h1>
+      <p class="tagline">Your browser is the infrastructure.</p>
+      <p>A browser-first JavaScript library for building applications without dedicated backend infrastructure.</p>
+      <p>InfraZero is the broader project vision; InfraZero.js is its JavaScript implementation.</p>
+    </header>
+
+    <main>
+      <section aria-labelledby="implemented-title">
+        <h2 id="implemented-title">Implemented today</h2>
+        <p>
+          The TypeScript API provides in-process and WebRTC data-channel transports,
+          peer identity and pairing, capability-checked RPC, authenticated events,
+          connection lifecycle management, and bounded binary transfer. Applications
+          own their interface, data persistence, and signaling policy. RPC handlers
+          run in the connected browser context.
+        </p>
+      </section>
+
+      <section aria-labelledby="examples-title">
+        <h2 id="examples-title">Interactive browser examples</h2>
+        <ul>
+          <li>
+            <a href="./examples/remote-calculator/?role=owner">Remote Calculator owner</a>
+            ·
+            <a href="./examples/remote-calculator/?role=guest">guest</a>
+          </li>
+          <li>
+            <a href="./examples/remote-frame/?role=admin">Remote Frame admin</a>
+            ·
+            <a href="./examples/remote-frame/?role=frame">frame</a>
+          </li>
+          <li>
+            <a href="./examples/hello-peer/?role=offerer">Hello Peer offerer</a>
+            ·
+            <a href="./examples/hello-peer/?role=answerer">answerer</a>
+          </li>
+        </ul>
+        <p class="notice">
+          Examples use manually exchanged WebRTC descriptions and no included signaling,
+          STUN, or TURN service. Network reachability is not guaranteed. The Hello Peer
+          example does not authenticate peers; use only non-sensitive sample data.
+        </p>
+      </section>
+
+      <section aria-labelledby="docs-title">
+        <h2 id="docs-title">Documentation</h2>
+        <ul>
+          <li><a href="https://github.com/cenzwong/infrazero.js/blob/main/README.md">README and development guide</a></li>
+          <li><a href="https://github.com/cenzwong/infrazero.js/tree/main/docs/architecture">Architecture notes</a></li>
+          <li><a href="https://github.com/cenzwong/infrazero.js/blob/main/docs/COMPATIBILITY.md">Browser compatibility and evidence limits</a></li>
+          <li><a href="https://github.com/cenzwong/infrazero.js/blob/main/docs/SECURITY.md">Security guidance</a></li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="status-title">
+        <h2 id="status-title">Package and hosting status</h2>
+        <p>
+          The single planned npm package is <code>infrazero</code>. It remains private
+          and unpublished while release checks are open. This site and its examples
+          are static files; no backend is required to serve them. The examples use
+          relative paths so they work under the repository Pages path.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>
