@@ -6,11 +6,11 @@
 
 ## Context
 
-The handoff requires ESM and declarations, explicit exports, semantic versioning, a changelog, package documentation, clean-consumer checks and no publication without authorization. The release owner approved `@cenzwong/infrazero@0.1.0` on npm under MIT on 2026-11-29. The package remains private pending separate release authorization. Local tarballs are test artifacts.
+The handoff requires ESM and declarations, explicit exports, semantic versioning, a changelog, package documentation, clean-consumer checks and no publication without authorization. The release owner initially approved `@cenzwong/infrazero@0.1.0` on npm under MIT on 2026-11-29. The 2026-12-08 InfraZero.js identity handoff supersedes that package name with `infrazero`; `npm view` returned E404 for `infrazero`, `infrazero.js`, and `@infrazero/core` on 2026-12-08 and again on 2026-12-10. The package remains private pending separate release authorization. Local tarballs are test artifacts.
 
 ## Proposed decision
 
-- Use the owner-scoped `@cenzwong/infrazero` name on npm for clear publisher ownership and standard Node package tooling. Use MIT for permissive reuse of first-party code.
+- Use `infrazero` as the single npm package name, subject to a fresh availability check before any release. Do not reserve or publish it through this decision. Use MIT for permissive reuse of first-party code.
 - Start authorized public releases at `0.1.0` and apply SemVer and a changelog. Keep the manifest private through release assurance.
 - For every authorized candidate, record the source revision, lockfile, mise tool versions, changelog, packed manifest, tarball SHA-256 and browser/runtime matrix. Keep candidate artifacts immutable; corrections use a new version and new verification evidence.
 - For an authorized static deployment, retain the prior known-good artifact and deployment revision. Restore that exact artifact/revision to roll back, then rerun the advertised static smoke flow.

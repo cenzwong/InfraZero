@@ -1,6 +1,6 @@
 # Hello Peer
 
-This static example exchanges bounded text and binary frames using the InfraZero direct WebRTC transport. It does not authenticate the peer or include a signaling service; use only non-sensitive sample data.
+This static example exchanges bounded text and binary frames using the InfraZero.js direct WebRTC transport. It does not authenticate the peer or include a signaling service; use only non-sensitive sample data.
 
 ## Run locally
 

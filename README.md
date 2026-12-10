@@ -1,5 +1,40 @@
-# InfraZero
-Your browser is the infrastructure.
+# InfraZero.js
+
+**Your browser is the infrastructure.**
+
+A browser-first JavaScript library for building applications without dedicated backend infrastructure.
+
+InfraZero is the broader project vision; InfraZero.js is its JavaScript implementation.
+
+## What is implemented
+
+The current TypeScript API provides browser ESM primitives for in-process and WebRTC data-channel transports, peer identity and pairing, capability-checked RPC, authenticated events, connection lifecycle management, and bounded binary transfer. RPC handlers run in the connected browser context. Applications own their UI, application data, persistence, and signaling policy; the library has no mandatory backend or signaling service. This supports client-owned, local-first application designs without making InfraZero.js a local database.
+
+The examples are static HTML and JavaScript and can be served from a repository subpath. Direct WebRTC reachability depends on the application’s signaling and network configuration; the included manual-SDP examples do not promise Internet or cross-network connectivity.
+
+## Package and API
+
+The single planned npm package is `infrazero`. It is still private and has not been published. After a separately authorized release, installation will be:
+
+```sh
+npm install infrazero
+```
+
+The existing public API uses composable functions and TypeScript types; it does not expose an `InfraZero` class. For example:
+
+```ts
+import {
+  createPairingInvitation,
+  createPeerIdentity,
+  createRpcPeer,
+} from "infrazero";
+```
+
+Future `@infrazero/*` packages are only expansion directions. No monorepo or additional package is part of the current implementation.
+
+## Static hosting
+
+The root [static landing page](index.html), demo pages, and their module paths use relative URLs, so they resolve beneath the planned GitHub Pages path `/infrazero.js/` without a domain-root base path. The intended site URL is `https://cenzwong.github.io/infrazero.js/`; GitHub Pages is not currently configured or deployed. No deployment workflow is enabled.
 
 This repository contains the authoritative [Engineering Handoff v2](handoff.md), the source-backed programme and the browser-safe root library. The package provides bounded in-process and direct WebRTC transports, a draft protocol codec, browser identity/pairing, authenticated bounded RPC, best-effort authenticated events, connection lifecycle management, and bounded SHA-256-verified binary transfer.
 

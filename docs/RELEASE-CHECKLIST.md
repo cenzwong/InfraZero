@@ -24,7 +24,7 @@ This checklist is the local M5 gate. It does not authorize publication, deployme
 - [ ] Validate a selected application-usable configuration across physical devices/different networks, including a direct-connect failure/relay case, before general connectivity claims (TASK-052). The private container rehearsal passed direct operation, expected failure when direct candidates were suppressed without TURN, and TURN relay selection on both WebRTC legs.
 - [ ] Complete identity/channel-binding lifecycle regressions, sensitive-data contract tests and independent security review (TASK-050/051/053). TASK-050 passed local Safari 27.0.1 and Chrome Stable 158.0.8127.89 lifecycle harnesses with runtime-local budgets enabled. External independent review is still required. ADR-007 remains proposed until its evidence and independent-review criteria pass.
 - [ ] Record the bounded stable Chrome/Safari browser support claim and exact environment; do not imply cross-network, TURN, physical-device or second-device coverage until those cases pass.
-- [x] Owner approved `@cenzwong/infrazero@0.1.0` on npm, MIT licensing, SemVer with a changelog, and no restricted preview. Package publication remains gated.
+- [x] The 2026-12-08 identity handoff selects `infrazero@0.1.0` under the previously approved MIT, SemVer/changelog, and no-preview policy. The registry returned E404 for `infrazero` on 2026-12-10; the package remains private and publication is gated.
 - [ ] Approve the proposed versioning and rollback policy in [ADR-008](decisions/ADR-008-package-release-versioning.md), then verify a rollback rehearsal for any authorized deployment target.
 - [ ] Run the complete release-candidate matrix against the exact release candidate revision after the open gates above close.
 
